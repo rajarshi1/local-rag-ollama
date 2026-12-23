@@ -1,0 +1,50 @@
+[
+  {
+    "question": "How long do clients have to pay an invoice?",
+    "expected_sources": [{"file": "invoice-policy.pdf", "page": 2}],
+    "answer_contains": ["30 days"]
+  },
+  {
+    "question": "When do late fees start to apply?",
+    "expected_sources": [{"file": "invoice-policy.pdf", "page": 2}],
+    "answer_contains": ["45"]
+  },
+  {
+    "question": "What is the invoice number format?",
+    "expected_sources": [
+      {"file": "invoice-policy.pdf", "page": 1},
+      {"file": "notes.md"}
+    ],
+    "answer_contains": ["INV-2026"]
+  },
+  {
+    "question": "How long do I have to dispute an invoice?",
+    "expected_sources": [{"file": "invoice-policy.pdf", "page": 2}],
+    "answer_contains": ["10 days"]
+  },
+  {
+    "question": "What is the refund policy for advance payments?",
+    "expected_sources": [{"file": "invoice-policy.pdf", "page": 2}],
+    "answer_contains_any": ["non-refundable", "not refundable", "cannot be refunded", "not be refunded"]
+  },
+  {
+    "question": "What percentage is billed at each project milestone?",
+    "expected_sources": [{"file": "invoice-policy.pdf", "page": 1}],
+    "answer_contains": ["30%", "40%"]
+  },
+  {
+    "question": "When are payment reminders sent?",
+    "expected_sources": [{"file": "invoice-policy.pdf", "page": 2}],
+    "answer_contains": ["31", "38"]
+  },
+  {
+    "question": "Which client prefers UPI for small amounts?",
+    "expected_sources": [{"file": "notes.md"}],
+    "answer_contains": ["Client C"]
+  },
+  {
+    "question": "What is the office Wi-Fi password?",
+    "expected_sources": [{"file": "notes.md"}],
+    "answer_contains_any": ["doesn't", "does not", "not mention", "no information", "not specified", "not provided", "cannot", "can't", "unable"]
+  }
+]

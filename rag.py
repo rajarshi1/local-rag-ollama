@@ -1,16 +1,18 @@
 """Minimal local RAG: ingest a folder of documents, then ask questions with citations."""
 import argparse
 import json
+import os
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 import requests
 from pypdf import PdfReader
 
-OLLAMA = "http://localhost:11434"
-EMBED_MODEL = "nomic-embed-text"
-CHAT_MODEL = "llama3.2"
+OLLAMA = os.getenv("OLLAMA_HOST", "http://localhost:11434")
+EMBED_MODEL = os.getenv("RAG_EMBED_MODEL", "nomic-embed-text")
+CHAT_MODEL = os.getenv("RAG_CHAT_MODEL", "llama3.2")
 INDEX_DIR = Path(".rag_index")
 CHUNK_SIZE = 800   # characters
 OVERLAP = 150
@@ -64,27 +66,33 @@ def ingest(folder: str):
                 meta.append({"file": str(path), "page": page, "text": piece})
     if not chunks:
         sys.exit(f"No supported files ({', '.join(sorted(EXTS))}) found in {folder}")
-    print(f"Embedding {len(chunks)} chunks...")
+    print(f"Embedding {len(chunks)} chunks with {EMBED_MODEL}...")
     vectors = embed(chunks)
     INDEX_DIR.mkdir(exist_ok=True)
     np.save(INDEX_DIR / "vectors.npy", vectors)
     (INDEX_DIR / "meta.json").write_text(json.dumps(meta))
+    load_index.cache_clear()
     print(f"Indexed {len(chunks)} chunks into {INDEX_DIR}/")
 
 
-def retrieve(question: str, k: int = TOP_K):
+@lru_cache(maxsize=1)
+def load_index():
+    if not (INDEX_DIR / "vectors.npy").exists():
+        sys.exit("No index found. Run: python3 rag.py ingest <folder>")
     vectors = np.load(INDEX_DIR / "vectors.npy")
     meta = json.loads((INDEX_DIR / "meta.json").read_text())
+    return vectors, meta
+
+
+def retrieve(question: str, k: int = TOP_K):
+    vectors, meta = load_index()
     q = embed([question])[0]
     scores = vectors @ q
     top = np.argsort(scores)[::-1][:k]
     return [(meta[i], float(scores[i])) for i in top]
 
 
-def ask(question: str):
-    if not (INDEX_DIR / "vectors.npy").exists():
-        sys.exit("No index found. Run: python rag.py ingest <folder>")
-    hits = retrieve(question)
+def generate_answer(question: str, hits) -> str:
     context = "\n\n".join(
         f"[{n}] ({h['file']}{', p.' + str(h['page']) if h['page'] else ''})\n{h['text']}"
         for n, (h, _) in enumerate(hits, start=1)
@@ -104,7 +112,12 @@ def ask(question: str):
         timeout=300,
     )
     r.raise_for_status()
-    print(r.json()["message"]["content"])
+    return r.json()["message"]["content"]
+
+
+def ask(question: str):
+    hits = retrieve(question)
+    print(generate_answer(question, hits))
     print("\nSources:")
     for n, (h, score) in enumerate(hits, start=1):
         page = f", p.{h['page']}" if h["page"] else ""
