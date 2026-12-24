@@ -1,12 +1,13 @@
 """Minimal local RAG: ingest a folder of documents, then ask questions with citations."""
 import argparse
-import json
+import math
+import sqlite3
 import os
 import sys
-from functools import lru_cache
+from contextlib import closing
 from pathlib import Path
 
-import numpy as np
+import sqlite_vec
 import requests
 from pypdf import PdfReader
 
@@ -49,9 +50,31 @@ def embed(texts, batch=32):
         )
         r.raise_for_status()
         vectors.extend(r.json()["embeddings"])
-    arr = np.array(vectors, dtype=np.float32)
-    arr /= np.linalg.norm(arr, axis=1, keepdims=True) + 1e-10
-    return arr
+    if len(vectors) != len(texts):
+        raise ValueError("Ollama returned an unexpected number of embeddings")
+    return vectors
+
+
+def connect_index():
+    db = sqlite3.connect(INDEX_DIR / "index.sqlite3")
+    try:
+        db.enable_load_extension(True)
+        try:
+            sqlite_vec.load(db)
+        finally:
+            db.enable_load_extension(False)
+    except Exception:
+        db.close()
+        raise
+    return db
+
+
+def encode(vector, dimensions):
+    if len(vector) != dimensions:
+        sys.exit("Embedding dimensions changed. Run: python3 rag.py ingest <folder>")
+    if not vector or not any(vector) or not all(map(math.isfinite, vector)):
+        raise ValueError("Expected a finite, nonzero embedding")
+    return sqlite_vec.serialize_float32(vector)
 
 
 def ingest(folder: str):
@@ -69,27 +92,44 @@ def ingest(folder: str):
     print(f"Embedding {len(chunks)} chunks with {EMBED_MODEL}...")
     vectors = embed(chunks)
     INDEX_DIR.mkdir(exist_ok=True)
-    np.save(INDEX_DIR / "vectors.npy", vectors)
-    (INDEX_DIR / "meta.json").write_text(json.dumps(meta))
-    load_index.cache_clear()
-    print(f"Indexed {len(chunks)} chunks into {INDEX_DIR}/")
-
-
-@lru_cache(maxsize=1)
-def load_index():
-    if not (INDEX_DIR / "vectors.npy").exists():
-        sys.exit("No index found. Run: python3 rag.py ingest <folder>")
-    vectors = np.load(INDEX_DIR / "vectors.npy")
-    meta = json.loads((INDEX_DIR / "meta.json").read_text())
-    return vectors, meta
+    dimensions = len(vectors[0])
+    vectors = [encode(v, dimensions) for v in vectors]
+    with closing(connect_index()) as db, db:
+        # Replace metadata and chunks together, including on re-ingest.
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("CREATE TABLE IF NOT EXISTS config (model TEXT, dimensions INTEGER)")
+        db.execute("""CREATE TABLE IF NOT EXISTS chunks (
+            id INTEGER PRIMARY KEY, file TEXT NOT NULL, page INTEGER,
+            text TEXT NOT NULL, embedding BLOB NOT NULL
+        )""")
+        db.execute("DELETE FROM config")
+        db.execute("DELETE FROM chunks")
+        db.execute("INSERT INTO config VALUES (?, ?)", (EMBED_MODEL, dimensions))
+        db.executemany(
+            "INSERT INTO chunks (file, page, text, embedding) VALUES (?, ?, ?, ?)",
+            ((m["file"], m["page"], m["text"], v)
+             for m, v in zip(meta, vectors)),
+        )
+    print(f"Indexed {len(chunks)} chunks into {INDEX_DIR}/index.sqlite3")
 
 
 def retrieve(question: str, k: int = TOP_K):
-    vectors, meta = load_index()
-    q = embed([question])[0]
-    scores = vectors @ q
-    top = np.argsort(scores)[::-1][:k]
-    return [(meta[i], float(scores[i])) for i in top]
+    if k <= 0:
+        return []
+    if not (INDEX_DIR / "index.sqlite3").is_file():
+        sys.exit("No SQLite index found. Run: python3 rag.py ingest <folder>")
+    query = embed([question])[0]
+    with closing(connect_index()) as db:
+        db.execute("BEGIN")
+        model, dimensions = db.execute("SELECT model, dimensions FROM config").fetchone()
+        if model != EMBED_MODEL:
+            sys.exit(f"Index uses {model}. Set RAG_EMBED_MODEL={model} or re-run ingest.")
+        rows = db.execute("""
+            SELECT file, page, text, 1.0 - vec_distance_cosine(embedding, ?) AS score
+            FROM chunks ORDER BY score DESC, id LIMIT ?
+        """, (encode(query, dimensions), k))
+        return [({"file": file, "page": page, "text": text}, score)
+                for file, page, text, score in rows]
 
 
 def generate_answer(question: str, hits) -> str:
@@ -137,4 +177,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-    
